@@ -5,12 +5,12 @@
 [general]
 name=Historique Parcelle
 qgisMinimumVersion=3.0
-description=Géolocaliser les parcelles disparues du cadastre français via l'API V3 historiqueparcelle.fr
+description=Geolocate disappeared parcels from the French cadastre using historiqueparcelle.fr API V3
 version=2.0
 author=HistoriqueParcelle.fr
 email=contact@historiqueparcelle.fr
 
-about=Retrouver et géolocaliser l'historique des parcelles disparues directement dans QGIS. Utilise l'API V3 de historiqueparcelle.fr avec décodage PBF. Limite de 500 parcelles par recherche. Les parcelles non retrouvées sont exportées en CSV avec le détail des mutations. https://www.historiqueparcelle.fr
+about=Find and geolocate the history of disappeared parcels directly in QGIS. Uses the V3 API from historiqueparcelle.fr with PBF decoding. DFS descendant algorithm maps only direct descendants (daughters, granddaughters). Limit of 500 parcels per search. Unmatched parcels are output as a table with mutation details. https://www.historiqueparcelle.fr
 
 tracker=https://github.com/romain974/qgis_historiqueparcelle
 repository=https://github.com/romain974/qgis_historiqueparcelle
@@ -23,7 +23,7 @@ hasProcessingProvider=yes
 # changelog=
 
 # Tags are comma separated with spaces allowed
-tags=python
+tags=python, cadastre, history, parcel, geolocation, mutation, dgi, france, land
 
 homepage=https://www.historiqueparcelle.fr
 category=Analysis

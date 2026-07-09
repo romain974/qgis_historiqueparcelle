@@ -56,7 +56,7 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
     OUTPUT = 'OUTPUT'
     ERROR_OUTPUT = 'ERROR_OUTPUT'
     INPUT = 'INPUT'
-    API_KEY = 'API_KEY'
+    PARAM_KEY = 'PARAM_KEY'
     API_URL = 'https://searchhistoryv3-vut4msq2wa-ew.a.run.app'
     APICREDIT_URL = 'https://getcreditsv3-vut4msq2wa-ew.a.run.app'
     ID_FIELD = 'ID_FIELD'
@@ -64,7 +64,7 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
 
     def initAlgorithm(self, config):
         settings = QSettings()
-        saved_api_key = settings.value('historiqueparcelle/api_key', '')
+        saved_license = settings.value('historiqueparcelle/license', '')
 
         self.addParameter(
             QgsProcessingParameterVectorLayer(
@@ -87,9 +87,9 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
 
         self.addParameter(
             QgsProcessingParameterString(
-                self.API_KEY,
+                self.PARAM_KEY,
                 self.tr('Cle API historiqueparcelle.fr (obtenir sur historiqueparcelle.fr)'),
-                defaultValue=saved_api_key
+                defaultValue=saved_license
             )
         )
 
@@ -125,15 +125,15 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
             return {"error": True, "msg": f"Erreur Requete: {reply.errorString()}"}
 
     def processAlgorithm(self, parameters, context, feedback):
-        api_key = self.parameterAsString(parameters, self.API_KEY, context)
+        license_key = self.parameterAsString(parameters, self.PARAM_KEY, context)
         settings = QSettings()
-        settings.setValue('historiqueparcelle/api_key', api_key)
+        settings.setValue('historiqueparcelle/license', license_key)
 
         feedback.pushInfo("Plugin HistoriqueParcelle - https://www.historiqueparcelle.fr")
-        feedback.pushInfo(f"Cle API utilisee : {api_key}")
+        feedback.pushInfo(f"Cle API utilisee : {license_key}")
 
         # Verifier credits
-        url = f'{self.APICREDIT_URL}?key={api_key}'
+        url = f'{self.APICREDIT_URL}?key={license_key}'
         credits_request = self.queryAPI(url)
         if 'error' in credits_request and credits_request['error']:
             feedback.reportError(f"Erreur API credits: {credits_request['msg']}")
@@ -200,7 +200,7 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
             feedback.pushInfo(f"[{current+1}/{num_rows}] {parcelle_id}")
 
             # Appel API V3 unique
-            api_url = f'{self.API_URL}?key={api_key}&id={parcelle_id}'
+            api_url = f'{self.API_URL}?key={license_key}&id={parcelle_id}'
             res = self.queryAPI(api_url)
 
             if 'error' in res and res['error']:
