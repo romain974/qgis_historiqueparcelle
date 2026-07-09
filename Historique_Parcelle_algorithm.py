@@ -29,33 +29,32 @@ __copyright__ = '(C) 2024 by HistoriqueParcelle.fr'
 __revision__ = '$Format:%H$'
 
 import json
-import csv
 from shapely.geometry import shape
-from qgis.PyQt.QtCore import QCoreApplication, QSettings, QUrl, QEventLoop
+from qgis.PyQt.QtCore import QCoreApplication, QSettings, QUrl, QEventLoop, QVariant
 from qgis.core import (QgsProcessing,
                        QgsFeature,
                        QgsGeometry,
                        QgsCoordinateReferenceSystem,
                        QgsFields,
+                       QgsField,
                        QgsWkbTypes,
                        QgsNetworkAccessManager,
                        QgsProcessingAlgorithm,
                        QgsProcessingParameterField,
                        QgsProcessingParameterString,
                        QgsProcessingParameterVectorLayer,
-                       QgsProcessingParameterFeatureSink,
-                       QgsProcessingParameterFileDestination)
+                       QgsProcessingParameterFeatureSink)
 from qgis.PyQt.QtNetwork import QNetworkRequest
 
 
 class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
     """
-    Géolocaliser les parcelles disparues via historiqueparcelle.fr
+    Geolocaliser les parcelles disparues via historiqueparcelle.fr
     https://www.historiqueparcelle.fr
     """
 
     OUTPUT = 'OUTPUT'
-    CSV_OUTPUT = 'CSV_OUTPUT'
+    ERROR_OUTPUT = 'ERROR_OUTPUT'
     INPUT = 'INPUT'
     API_KEY = 'API_KEY'
     API_URL = 'https://searchhistoryv3-vut4msq2wa-ew.a.run.app'
@@ -89,7 +88,7 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterString(
                 self.API_KEY,
-                self.tr('Clé API historiqueparcelle.fr (obtenir sur historiqueparcelle.fr)'),
+                self.tr('Cle API historiqueparcelle.fr (obtenir sur historiqueparcelle.fr)'),
                 defaultValue=saved_api_key
             )
         )
@@ -97,17 +96,14 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterFeatureSink(
                 self.OUTPUT,
-                self.tr('Parcelles géolocalisées (sortie)')
+                self.tr('Parcelles geolocalisees (sortie)')
             )
         )
 
         self.addParameter(
-            QgsProcessingParameterFileDestination(
-                self.CSV_OUTPUT,
-                self.tr('Parcelles non géolocalisées (CSV)'),
-                fileFilter='Fichiers CSV (*.csv)',
-                defaultValue=None,
-                optional=False
+            QgsProcessingParameterFeatureSink(
+                self.ERROR_OUTPUT,
+                self.tr('Parcelles non geolocalisees')
             )
         )
 
@@ -124,56 +120,62 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
             try:
                 return json.loads(response_data)
             except json.JSONDecodeError:
-                return {"error": True, "msg": "Erreur décodage JSON"}
+                return {"error": True, "msg": "Erreur decodage JSON"}
         else:
-            return {"error": True, "msg": f"Erreur Requête: {reply.errorString()}"}
+            return {"error": True, "msg": f"Erreur Requete: {reply.errorString()}"}
 
     def processAlgorithm(self, parameters, context, feedback):
         api_key = self.parameterAsString(parameters, self.API_KEY, context)
         settings = QSettings()
         settings.setValue('historiqueparcelle/api_key', api_key)
 
-        feedback.pushInfo("🔗 Plugin HistoriqueParcelle - https://www.historiqueparcelle.fr")
-        feedback.pushInfo(f"Clé API utilisée : {api_key}")
+        feedback.pushInfo("Plugin HistoriqueParcelle - https://www.historiqueparcelle.fr")
+        feedback.pushInfo(f"Cle API utilisee : {api_key}")
 
-        # Vérifier crédits
+        # Verifier credits
         url = f'{self.APICREDIT_URL}?key={api_key}'
         credits_request = self.queryAPI(url)
         if 'error' in credits_request and credits_request['error']:
-            feedback.reportError(f"Erreur API crédits: {credits_request['msg']}")
+            feedback.reportError(f"Erreur API credits: {credits_request['msg']}")
             return {}
         credits = credits_request.get('credits', 0)
-        feedback.pushInfo(f"Crédits disponibles : {credits}")
+        feedback.pushInfo(f"Credits disponibles : {credits}")
 
         source = self.parameterAsSource(parameters, self.INPUT, context)
         num_rows = source.featureCount()
 
-        # Limite à 500 lignes
+        # Limite a 500 lignes
         if num_rows > self.MAX_ROWS:
             feedback.reportError(
-                f"⚠️ Nombre de lignes ({num_rows}) supérieur à la limite de {self.MAX_ROWS}. "
-                f"Veuillez réduire votre sélection."
+                f"Nombre de lignes ({num_rows}) superieur a la limite de {self.MAX_ROWS}. "
+                f"Veuillez reduire votre selection."
             )
             return {}
 
-        feedback.pushInfo(f"Parcelles à traiter : {num_rows}")
+        feedback.pushInfo(f"Parcelles a traiter : {num_rows}")
         if num_rows > credits:
-            feedback.reportError(f"Crédits insuffisants ({credits} disponibles, {num_rows} nécessaires).")
+            feedback.reportError(f"Credits insuffisants ({credits} disponibles, {num_rows} necessaires).")
             return {}
 
         field_name = self.parameterAsString(parameters, self.ID_FIELD, context)
         crs = QgsCoordinateReferenceSystem('EPSG:4326')
 
-        # Sortie : parcelles géolocalisées
+        # Sortie : parcelles geolocalisees
         out_fields = QgsFields(source.fields())
         (sink, dest_id) = self.parameterAsSink(
             parameters, self.OUTPUT, context,
             out_fields, QgsWkbTypes.MultiPolygon, crs
         )
 
-        # Sortie CSV : parcelles non géolocalisées
-        csv_path = self.parameterAsString(parameters, self.CSV_OUTPUT, context)
-        csv_rows = []
+        # Sortie : parcelles non geolocalisees (table sans geometrie)
+        err_fields = QgsFields()
+        err_fields.append(QgsField('parcelle_id', QVariant.String))
+        err_fields.append(QgsField('raison', QVariant.String))
+        err_fields.append(QgsField('mutations', QVariant.String))
+        (sink2, dest_id2) = self.parameterAsSink(
+            parameters, self.ERROR_OUTPUT, context,
+            err_fields, QgsWkbTypes.NoGeometry, crs
+        )
 
         total = 100.0 / num_rows if num_rows else 0
         geoloc_count = 0
@@ -187,12 +189,10 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
             parcelle_id = feature.attribute(field_name)
 
             if not parcelle_id or len(parcelle_id) != 14:
-                feedback.pushWarning(f"ID invalide ignoré : {parcelle_id}")
-                csv_rows.append({
-                    'parcelle_id': parcelle_id or '',
-                    'raison': 'ID invalide (14 caractères requis)',
-                    'mutations': ''
-                })
+                feedback.pushWarning(f"ID invalide ignore : {parcelle_id}")
+                err_feat = QgsFeature(err_fields)
+                err_feat.setAttributes([parcelle_id or '', 'ID invalide (14 caracteres requis)', ''])
+                sink2.addFeature(err_feat)
                 non_geoloc_count += 1
                 feedback.setProgress(int((current + 1) * total))
                 continue
@@ -205,35 +205,31 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
 
             if 'error' in res and res['error']:
                 feedback.reportError(f"Erreur API: {res['msg']}")
-                csv_rows.append({
-                    'parcelle_id': parcelle_id,
-                    'raison': f"Erreur API: {res['msg']}",
-                    'mutations': ''
-                })
+                err_feat = QgsFeature(err_fields)
+                err_feat.setAttributes([parcelle_id, f"Erreur API: {res['msg']}", ''])
+                sink2.addFeature(err_feat)
                 non_geoloc_count += 1
                 feedback.setProgress(int((current + 1) * total))
                 continue
 
             if not res.get('valid', False):
-                raison = res.get('msg', 'Historique non trouvé')
-                feedback.pushWarning(f"Non trouvé : {parcelle_id} - {raison}")
-                csv_rows.append({
-                    'parcelle_id': parcelle_id,
-                    'raison': raison,
-                    'mutations': ''
-                })
+                raison = res.get('msg', 'Historique non trouve')
+                feedback.pushWarning(f"Non trouve : {parcelle_id} - {raison}")
+                err_feat = QgsFeature(err_fields)
+                err_feat.setAttributes([parcelle_id, raison, ''])
+                sink2.addFeature(err_feat)
                 non_geoloc_count += 1
                 feedback.setProgress(int((current + 1) * total))
                 continue
 
-            # Mutations trouvées
-            # On trace uniquement les descendants DIRECTS de la parcelle recherchée
-            # (filles, filles des filles) via DFS, PAS les soeurs
+            # Mutations trouvees
+            # parents = parcelles racines (les plus anciennes)
+            # enfants = parcelles feuilles (les plus recentes = cadastre actuel)
             mutations = res.get('mutations', [])
             commune_code = parcelle_id[:5]
             parcelle_suffix = parcelle_id[5:]  # ex: 000AT0373
 
-            # Détail mutations pour CSV
+            # Detail mutations pour sortie
             mutations_detail = '; '.join(
                 f"{m.get('annee','')}-{m.get('mois',0):02d}-{m.get('jour',0):02d} "
                 f"nature={m.get('nature','')} "
@@ -242,7 +238,7 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
                 for m in mutations
             ) if mutations else ''
 
-            # Construire un index suffixe normalisé → mutations où il est parent
+            # Construire un index suffixe normalise -> mutations ou il est parent
             def normalize_suf(s):
                 return s.replace('\x00', '').strip().lstrip('0') or '0'
 
@@ -254,7 +250,7 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
                         parent_to_mutations[key] = []
                     parent_to_mutations[key].append(m)
 
-            # DFS descendant : partir de la parcelle cherchée, suivre les enfants
+            # DFS descendant : partir de la parcelle cherhee, suivre les enfants
             # jusqu'aux feuilles (suffixes qui ne sont parents d'aucune mutation)
             search_key = normalize_suf(parcelle_suffix)
             leaf_suffixes = set()
@@ -268,7 +264,6 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
                 visited.add(suf)
                 related = parent_to_mutations.get(suf, [])
                 if not related:
-                    # Feuille : ce suffixe n'est parent d'aucune mutation
                     leaf_suffixes.add(suf)
                 else:
                     for m in related:
@@ -279,16 +274,14 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
 
             if not leaf_suffixes:
                 feedback.pushWarning(f"Aucune parcelle actuelle pour {parcelle_id}")
-                csv_rows.append({
-                    'parcelle_id': parcelle_id,
-                    'raison': 'Aucune parcelle sur le cadastre actuel',
-                    'mutations': mutations_detail
-                })
+                err_feat = QgsFeature(err_fields)
+                err_feat.setAttributes([parcelle_id, 'Aucune parcelle sur le cadastre actuel', mutations_detail])
+                sink2.addFeature(err_feat)
                 non_geoloc_count += 1
                 feedback.setProgress(int((current + 1) * total))
                 continue
 
-            # Construire une map normalisé → suffixe brut pour reconstitution ID
+            # Construire une map normalise -> suffixe brut pour reconstitution ID
             all_suffixes_raw = {}
             for m in mutations:
                 for s in m.get('parents', []) + m.get('enfants', []):
@@ -296,13 +289,13 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
                     if raw:
                         all_suffixes_raw[normalize_suf(s)] = raw
 
-            # Si la parcelle elle-même est une feuille (pas de mutation descendante)
+            # Si la parcelle elle-meme est une feuille
             if search_key in leaf_suffixes and not parent_to_mutations.get(search_key, []):
                 leaf_suffixes = {search_key}
                 if search_key not in all_suffixes_raw:
                     all_suffixes_raw[search_key] = parcelle_suffix
 
-            # Géolocaliser les feuilles descendantes (= cadastre actuel)
+            # Geolocaliser les feuilles descendantes (= cadastre actuel)
             geoms = []
             for suf_key in leaf_suffixes:
                 suffix_clean = all_suffixes_raw.get(suf_key, suf_key)
@@ -335,12 +328,10 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
                     geoms.append(geom)
 
             if not geoms:
-                feedback.pushWarning(f"Aucune géométrie cadastre pour {parcelle_id}")
-                csv_rows.append({
-                    'parcelle_id': parcelle_id,
-                    'raison': 'Parents non trouvés sur le cadastre actuel',
-                    'mutations': mutations_detail
-                })
+                feedback.pushWarning(f"Aucune geometrie cadastre pour {parcelle_id}")
+                err_feat = QgsFeature(err_fields)
+                err_feat.setAttributes([parcelle_id, 'Parents non trouves sur le cadastre actuel', mutations_detail])
+                sink2.addFeature(err_feat)
                 non_geoloc_count += 1
                 feedback.setProgress(int((current + 1) * total))
                 continue
@@ -354,24 +345,16 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
 
             feedback.setProgress(int((current + 1) * total))
 
-        # Écriture du CSV des parcelles non géolocalisées
-        if csv_path:
-            with open(csv_path, 'w', newline='', encoding='utf-8') as f:
-                writer = csv.DictWriter(f, fieldnames=['parcelle_id', 'raison', 'mutations'])
-                writer.writeheader()
-                writer.writerows(csv_rows)
-            feedback.pushInfo(f"CSV écrit : {csv_path} ({len(csv_rows)} lignes)")
-
         feedback.pushInfo("")
-        feedback.pushInfo("═══ RÉSULTAT ═══")
-        feedback.pushInfo(f"✅ Parcelles géolocalisées : {geoloc_count}")
-        feedback.pushInfo(f"❌ Parcelles non géolocalisées : {non_geoloc_count}")
-        feedback.pushInfo("🔗 https://www.historiqueparcelle.fr")
+        feedback.pushInfo("=== RESULTAT ===")
+        feedback.pushInfo(f"Parcelles geolocalisees : {geoloc_count}")
+        feedback.pushInfo(f"Parcelles non geolocalisees : {non_geoloc_count}")
+        feedback.pushInfo("https://www.historiqueparcelle.fr")
 
-        return {self.OUTPUT: dest_id}
+        return {self.OUTPUT: dest_id, self.ERROR_OUTPUT: dest_id2}
 
     def name(self):
-        return 'Retrouver et géolocaliser les parcelles disparues'
+        return 'Retrouver et geolocaliser les parcelles disparues'
 
     def displayName(self):
         return self.tr(self.name())
@@ -384,12 +367,12 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
 
     def shortHelpString(self):
         return (
-            "Géolocalise les parcelles disparues grâce à l'API historiqueparcelle.fr (V3).\n\n"
-            "• Chargez une couche contenant des identifiants parcelles (14 caractères)\n"
-            "• Limite : 500 lignes par recherche\n"
-            "• Les parcelles géolocalisées sortent dans la couche de résultats\n"
-            "• Les parcelles non retrouvées sont exportées en CSV avec le détail des mutations\n\n"
-            "🔗 Plus d'infos : https://www.historiqueparcelle.fr"
+            "Geolocalise les parcelles disparues grace a l'API historiqueparcelle.fr (V3).\n\n"
+            "- Chargez une couche contenant des identifiants parcelles (14 caracteres)\n"
+            "- Limite : 500 lignes par recherche\n"
+            "- Les parcelles geolocalisees sortent dans la couche de resultats\n"
+            "- Les parcelles non retrouvees sortent dans une table avec le detail des mutations\n\n"
+            "Plus d'infos : https://www.historiqueparcelle.fr"
         )
 
     def tr(self, string):

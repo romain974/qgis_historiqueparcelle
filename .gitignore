@@ -5,3 +5,4 @@ __pycache__/
 .svn/
 *.orig
 *.bak
+qgis_historiqueparcelle/
