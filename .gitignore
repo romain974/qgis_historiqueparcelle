@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.pyo
+*:Zone.Identifier
+.svn/
+*.orig
+*.bak
