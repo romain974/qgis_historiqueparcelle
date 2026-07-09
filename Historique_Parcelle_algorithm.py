@@ -26,108 +26,92 @@ __author__ = 'HistoriqueParcelle.fr'
 __date__ = '2024-09-04'
 __copyright__ = '(C) 2024 by HistoriqueParcelle.fr'
 
-# This will get replaced with a git SHA1 when you do a git archive
-
 __revision__ = '$Format:%H$'
 
 import json
-from shapely.geometry import MultiPolygon, shape
-from qgis.PyQt.QtCore import QCoreApplication, QSettings, QVariant, QUrl, QEventLoop
+import csv
+from shapely.geometry import shape
+from qgis.PyQt.QtCore import QCoreApplication, QSettings, QUrl, QEventLoop
 from qgis.core import (QgsProcessing,
                        QgsFeature,
                        QgsGeometry,
-                       QgsJsonUtils,
                        QgsCoordinateReferenceSystem,
-                       QgsFields, 
+                       QgsFields,
                        QgsWkbTypes,
                        QgsNetworkAccessManager,
-                       QgsProcessingException,
-                       QgsFeatureSink,
                        QgsProcessingAlgorithm,
                        QgsProcessingParameterField,
                        QgsProcessingParameterString,
                        QgsProcessingParameterVectorLayer,
-                       QgsProcessingParameterFeatureSource,
-                       QgsProcessingParameterFeatureSink)
+                       QgsProcessingParameterFeatureSink,
+                       QgsProcessingParameterFileDestination)
 from qgis.PyQt.QtNetwork import QNetworkRequest
 
 
 class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
     """
-    Géolocaliser les parcelles disparues via historiqueparcelle.fr 
-
+    Géolocaliser les parcelles disparues via historiqueparcelle.fr
+    https://www.historiqueparcelle.fr
     """
 
-    # Constants used to refer to parameters and outputs. They will be
-    # used when calling the algorithm from another algorithm, or when
-    # calling from the QGIS console.
-
     OUTPUT = 'OUTPUT'
-    ERROR_OUTPUT = 'OUTPUT_ERROR'
+    CSV_OUTPUT = 'CSV_OUTPUT'
     INPUT = 'INPUT'
     API_KEY = 'API_KEY'
-    API_URL = 'https://europe-west3-historiqueparcelle.cloudfunctions.net/API'
-    APICREDIT_URL = 'https://europe-west3-historiqueparcelle.cloudfunctions.net/API_credits'
+    API_URL = 'https://searchhistoryv3-vut4msq2wa-ew.a.run.app'
+    APICREDIT_URL = 'https://getcreditsv3-vut4msq2wa-ew.a.run.app'
     ID_FIELD = 'ID_FIELD'
+    MAX_ROWS = 500
 
     def initAlgorithm(self, config):
-        """
-        Here we define the inputs and output of the algorithm, along
-        with some other properties.
-        """
-        # Chargement de la clé API depuis les paramètres (si elle existe)
         settings = QSettings()
         saved_api_key = settings.value('historiqueparcelle/api_key', '')
 
-        # We add the input database table source.
         self.addParameter(
             QgsProcessingParameterVectorLayer(
                 self.INPUT,
-                self.tr('Table contenant les identifiants des parcelles'),
-                [QgsProcessing.TypeVector], 
+                self.tr('Couche contenant les identifiants des parcelles (max 500 lignes)'),
+                [QgsProcessing.TypeVector],
                 defaultValue=None,
                 optional=False
             )
         )
 
-        # We add a field name parameter for the ID field
         self.addParameter(
             QgsProcessingParameterField(
                 self.ID_FIELD,
                 self.tr('Champ contenant l\'identifiant des parcelles (ex:97419000AB0015)'),
                 parentLayerParameterName=self.INPUT,
-                type=QgsProcessingParameterField.String 
+                type=QgsProcessingParameterField.String
             )
         )
 
-        # We add a string parameter for the API key
         self.addParameter(
             QgsProcessingParameterString(
                 self.API_KEY,
-                self.tr('Clé API historiqueparcelle.fr'),
-                defaultValue=saved_api_key  # Utilise la clé stockée
+                self.tr('Clé API historiqueparcelle.fr (obtenir sur historiqueparcelle.fr)'),
+                defaultValue=saved_api_key
             )
         )
 
-        # We add a feature sink in which to store our processed features (this
-        # usually takes the form of a newly created vector layer when the
-        # algorithm is run in QGIS).
         self.addParameter(
             QgsProcessingParameterFeatureSink(
                 self.OUTPUT,
-                self.tr('Parcelles géoréférencées')
+                self.tr('Parcelles géolocalisées (sortie)')
             )
         )
 
         self.addParameter(
-            QgsProcessingParameterFeatureSink(
-                self.ERROR_OUTPUT,
-                self.tr('Parcelles non retrouvées')
+            QgsProcessingParameterFileDestination(
+                self.CSV_OUTPUT,
+                self.tr('Parcelles non géolocalisées (CSV)'),
+                fileFilter='Fichiers CSV (*.csv)',
+                defaultValue=None,
+                optional=False
             )
         )
 
     def queryAPI(self, url):
-        # Envoyer la requête GET avec ou sans proxy selon la configuration
         qurl = QUrl(url)
         request = QNetworkRequest(qurl)
         network_manager = QgsNetworkAccessManager.instance()
@@ -136,180 +120,277 @@ class HistoriqueParcelleAlgorithm(QgsProcessingAlgorithm):
         reply.finished.connect(event_loop.quit)
         event_loop.exec_()
         if reply.error() == reply.NoError:
-            response_data = reply.readAll().data()  # Convertir QByteArray en bytes
+            response_data = reply.readAll().data()
             try:
-                json_data = json.loads(response_data)  # Convertir en JSON
-                return json_data
+                return json.loads(response_data)
             except json.JSONDecodeError:
-                return {"error":True, "msg":f"Erreur décodage JSON"}
+                return {"error": True, "msg": "Erreur décodage JSON"}
         else:
-            return {"error":True, "msg":f"Erreur Requête: {reply.errorString()}"}
-   
+            return {"error": True, "msg": f"Erreur Requête: {reply.errorString()}"}
 
     def processAlgorithm(self, parameters, context, feedback):
-        """
-        Here is where the processing itself takes place.
-        """
-
-        credits = 0
-        # Récupérer la clé API fournie par l'utilisateur
         api_key = self.parameterAsString(parameters, self.API_KEY, context)
-        
-        # Sauvegarder la clé API dans les paramètres pour une utilisation future
         settings = QSettings()
         settings.setValue('historiqueparcelle/api_key', api_key)
 
+        feedback.pushInfo("🔗 Plugin HistoriqueParcelle - https://www.historiqueparcelle.fr")
         feedback.pushInfo(f"Clé API utilisée : {api_key}")
 
-        #Verifier nombre de credits
+        # Vérifier crédits
         url = f'{self.APICREDIT_URL}?key={api_key}'
         credits_request = self.queryAPI(url)
-        if 'error' in credits_request:
-            if credits_request['error']==True:
-                feedback.reportError(f"Erreur lors de la requête GET: {url}")
-                return {}
-        if 'credits' in credits_request:
-            credits=credits_request['credits']
-        feedback.pushInfo(f"Nombre de crédits disponibles : {credits}")
-        
-        source = self.parameterAsSource(parameters, self.INPUT, context)
-
-        num_rows = source.featureCount()
-        feedback.pushInfo(f"Nombre de crédits nécéssaires (au maximum) : {num_rows}")
-        if num_rows > credits:
-            feedback.reportError(f"Nombre de crédits insuffisant.")
+        if 'error' in credits_request and credits_request['error']:
+            feedback.reportError(f"Erreur API crédits: {credits_request['msg']}")
             return {}
-        
-        # Récupérer le champ sélectionné par l'utilisateur
+        credits = credits_request.get('credits', 0)
+        feedback.pushInfo(f"Crédits disponibles : {credits}")
+
+        source = self.parameterAsSource(parameters, self.INPUT, context)
+        num_rows = source.featureCount()
+
+        # Limite à 500 lignes
+        if num_rows > self.MAX_ROWS:
+            feedback.reportError(
+                f"⚠️ Nombre de lignes ({num_rows}) supérieur à la limite de {self.MAX_ROWS}. "
+                f"Veuillez réduire votre sélection."
+            )
+            return {}
+
+        feedback.pushInfo(f"Parcelles à traiter : {num_rows}")
+        if num_rows > credits:
+            feedback.reportError(f"Crédits insuffisants ({credits} disponibles, {num_rows} nécessaires).")
+            return {}
+
         field_name = self.parameterAsString(parameters, self.ID_FIELD, context)
-
         crs = QgsCoordinateReferenceSystem('EPSG:4326')
-        #store output data
-        (sink, dest_id) = self.parameterAsSink(parameters, self.OUTPUT,
-        context, source.fields(), QgsWkbTypes.MultiPolygon, crs)
-        #store error data
-        (sink2, dest_id2) = self.parameterAsSink(parameters, self.ERROR_OUTPUT,
-        context, source.fields(), QgsWkbTypes.NoGeometry, crs)
 
-        # Itération sur chaque ligne (feature) de la source
-        total = 100.0 / source.featureCount() if source.featureCount() else 0
-        for current,feature in enumerate(source.getFeatures()):
-            # Stop the algorithm if cancel button has been clicked
+        # Sortie : parcelles géolocalisées
+        out_fields = QgsFields(source.fields())
+        (sink, dest_id) = self.parameterAsSink(
+            parameters, self.OUTPUT, context,
+            out_fields, QgsWkbTypes.MultiPolygon, crs
+        )
+
+        # Sortie CSV : parcelles non géolocalisées
+        csv_path = self.parameterAsString(parameters, self.CSV_OUTPUT, context)
+        csv_rows = []
+
+        total = 100.0 / num_rows if num_rows else 0
+        geoloc_count = 0
+        non_geoloc_count = 0
+
+        for current, feature in enumerate(source.getFeatures()):
             if feedback.isCanceled():
                 break
-            # Accéder aux attributs de chaque ligne
-            attributes = feature.attributes()
-            # Récupérer la valeur du champ spécifié
-            parcelle_id = feature.attribute(field_name)
-            if len(parcelle_id)!=14:
-                feedback.pushWarning(f"ID parcelle non valide : {parcelle_id}")
-                sink2.addFeature(feature)
-                continue
-            feedback.pushInfo(f"Traitement parcelle : {parcelle_id}")
-            commune = parcelle_id[0:5]
-            prefixe = parcelle_id[5:8]
-            section = parcelle_id[8:10]
-            numero = parcelle_id[10:14]
-            url = f"https://apicarto.ign.fr/api/cadastre/parcelle?code_insee={commune}&section={section}&numero={numero}&com_abs={prefixe}"
-            res = self.queryAPI(url)
-            if 'error' in res:
-                if res['error']==True:
-                    feedback.reportError(f"Erreur lors de la requête GET: {url}")
-                    sink2.addFeature(feature)
-                    continue
-            if 'features' in res:
-                if len(res['features'])>0:
-                    geom = shape(res['features'][0]['geometry'])
-                    geom = QgsGeometry.fromWkt(geom.wkt)
-                    feat = QgsFeature()
-                    feat.setGeometry(geom)
-                    feat.setAttributes(attributes)
-                    sink.addFeature(feat)
-                    continue
-            #HISTORIQUE PARCELLE REQUEST
-            url=f'{self.API_URL}?key={api_key}&type=enfants&id={parcelle_id}'
-            res2 = self.queryAPI(url)
-            if 'error' in res2:
-                if res2['error']==True:
-                    feedback.reportError(f"Erreur lors de la requête GET: {url}")
-                    sink2.addFeature(feature)
-                    continue
-            if 'valid' in res2:
-                if res2['valid']==False:
-                    feedback.reportError(f"Historique non retrouvé - {parcelle_id}")
-                    sink2.addFeature(feature)   
-                    continue                     
-                else:
-                    ids = res2['ids']
-                    geoms=[]
-                    for id in ids:
-                        commune = id[0:5]
-                        prefixe = id[5:8]
-                        section = id[8:10]
-                        numero = id[10:14]
-                        url = f"https://apicarto.ign.fr/api/cadastre/parcelle?code_insee={commune}&section={section}&numero={numero}&com_abs={prefixe}"
-                        res3 = self.queryAPI(url)
-                        if 'error' in res3:
-                            if res3['error']==True:
-                                feedback.reportError(f"Erreur lors de la requête GET: {url}")
-                                sink2.addFeature(feature)
-                                continue
-                        if 'features' in res3:
-                            if len(res3['features'])>0:
-                                geom = shape(res3['features'][0]['geometry'])
-                                geom = QgsGeometry.fromWkt(geom.wkt)
-                                geoms.append(geom)
-                    if len(geoms)==0:
-                        feedback.pushWarning(f"Aucune géométrie trouvée: [parent:{parcelle_id}, fille: {id}]")
-                        sink2.addFeature(feature)
-                        continue
-                    combined_geom = QgsGeometry.unaryUnion(geoms)
-                    feature.setGeometry(combined_geom)
-                    sink.addFeature(feature)
-            #update progress bar
-            feedback.setProgress(int(current * total))
 
-        # Return the results of the algorithm. In this case our only result is
-        # the feature sink which contains the processed features, but some
-        # algorithms may return multiple feature sinks, calculated numeric
-        # statistics, etc. These should all be included in the returned
-        # dictionary, with keys matching the feature corresponding parameter
-        # or output names.
-        return {self.OUTPUT: dest_id, self.ERROR_OUTPUT: dest_id2}
+            attributes = feature.attributes()
+            parcelle_id = feature.attribute(field_name)
+
+            if not parcelle_id or len(parcelle_id) != 14:
+                feedback.pushWarning(f"ID invalide ignoré : {parcelle_id}")
+                csv_rows.append({
+                    'parcelle_id': parcelle_id or '',
+                    'raison': 'ID invalide (14 caractères requis)',
+                    'mutations': ''
+                })
+                non_geoloc_count += 1
+                feedback.setProgress(int((current + 1) * total))
+                continue
+
+            feedback.pushInfo(f"[{current+1}/{num_rows}] {parcelle_id}")
+
+            # Appel API V3 unique
+            api_url = f'{self.API_URL}?key={api_key}&id={parcelle_id}'
+            res = self.queryAPI(api_url)
+
+            if 'error' in res and res['error']:
+                feedback.reportError(f"Erreur API: {res['msg']}")
+                csv_rows.append({
+                    'parcelle_id': parcelle_id,
+                    'raison': f"Erreur API: {res['msg']}",
+                    'mutations': ''
+                })
+                non_geoloc_count += 1
+                feedback.setProgress(int((current + 1) * total))
+                continue
+
+            if not res.get('valid', False):
+                raison = res.get('msg', 'Historique non trouvé')
+                feedback.pushWarning(f"Non trouvé : {parcelle_id} - {raison}")
+                csv_rows.append({
+                    'parcelle_id': parcelle_id,
+                    'raison': raison,
+                    'mutations': ''
+                })
+                non_geoloc_count += 1
+                feedback.setProgress(int((current + 1) * total))
+                continue
+
+            # Mutations trouvées
+            # On trace uniquement les descendants DIRECTS de la parcelle recherchée
+            # (filles, filles des filles) via DFS, PAS les soeurs
+            mutations = res.get('mutations', [])
+            commune_code = parcelle_id[:5]
+            parcelle_suffix = parcelle_id[5:]  # ex: 000AT0373
+
+            # Détail mutations pour CSV
+            mutations_detail = '; '.join(
+                f"{m.get('annee','')}-{m.get('mois',0):02d}-{m.get('jour',0):02d} "
+                f"nature={m.get('nature','')} "
+                f"parents=[{','.join(m.get('parents',[]))}] "
+                f"enfants=[{','.join(m.get('enfants',[]))}]"
+                for m in mutations
+            ) if mutations else ''
+
+            # Construire un index suffixe normalisé → mutations où il est parent
+            def normalize_suf(s):
+                return s.replace('\x00', '').strip().lstrip('0') or '0'
+
+            parent_to_mutations = {}
+            for m in mutations:
+                for p in m.get('parents', []):
+                    key = normalize_suf(p)
+                    if key not in parent_to_mutations:
+                        parent_to_mutations[key] = []
+                    parent_to_mutations[key].append(m)
+
+            # DFS descendant : partir de la parcelle cherchée, suivre les enfants
+            # jusqu'aux feuilles (suffixes qui ne sont parents d'aucune mutation)
+            search_key = normalize_suf(parcelle_suffix)
+            leaf_suffixes = set()
+            visited = set()
+            stack = [search_key]
+
+            while stack:
+                suf = stack.pop()
+                if suf in visited:
+                    continue
+                visited.add(suf)
+                related = parent_to_mutations.get(suf, [])
+                if not related:
+                    # Feuille : ce suffixe n'est parent d'aucune mutation
+                    leaf_suffixes.add(suf)
+                else:
+                    for m in related:
+                        for e in m.get('enfants', []):
+                            ek = normalize_suf(e)
+                            if ek not in visited:
+                                stack.append(ek)
+
+            if not leaf_suffixes:
+                feedback.pushWarning(f"Aucune parcelle actuelle pour {parcelle_id}")
+                csv_rows.append({
+                    'parcelle_id': parcelle_id,
+                    'raison': 'Aucune parcelle sur le cadastre actuel',
+                    'mutations': mutations_detail
+                })
+                non_geoloc_count += 1
+                feedback.setProgress(int((current + 1) * total))
+                continue
+
+            # Construire une map normalisé → suffixe brut pour reconstitution ID
+            all_suffixes_raw = {}
+            for m in mutations:
+                for s in m.get('parents', []) + m.get('enfants', []):
+                    raw = s.replace('\x00', '').strip()
+                    if raw:
+                        all_suffixes_raw[normalize_suf(s)] = raw
+
+            # Si la parcelle elle-même est une feuille (pas de mutation descendante)
+            if search_key in leaf_suffixes and not parent_to_mutations.get(search_key, []):
+                leaf_suffixes = {search_key}
+                if search_key not in all_suffixes_raw:
+                    all_suffixes_raw[search_key] = parcelle_suffix
+
+            # Géolocaliser les feuilles descendantes (= cadastre actuel)
+            geoms = []
+            for suf_key in leaf_suffixes:
+                suffix_clean = all_suffixes_raw.get(suf_key, suf_key)
+                if not suffix_clean:
+                    continue
+                if len(suffix_clean) == 10:
+                    suffix_clean = suffix_clean[1:]
+                suffix_padded = suffix_clean.zfill(9)
+                full_id = commune_code + suffix_padded
+
+                commune = full_id[0:5]
+                prefixe = full_id[5:8]
+                section = full_id[8:10]
+                numero = full_id[10:14]
+
+                cadastre_url = (
+                    f"https://apicarto.ign.fr/api/cadastre/parcelle"
+                    f"?code_insee={commune}&section={section}"
+                    f"&numero={numero}&com_abs={prefixe}"
+                )
+                res_cadastre = self.queryAPI(cadastre_url)
+
+                if 'error' in res_cadastre and res_cadastre['error']:
+                    feedback.pushWarning(f"Erreur cadastre pour {full_id}")
+                    continue
+
+                if 'features' in res_cadastre and len(res_cadastre['features']) > 0:
+                    geom = shape(res_cadastre['features'][0]['geometry'])
+                    geom = QgsGeometry.fromWkt(geom.wkt)
+                    geoms.append(geom)
+
+            if not geoms:
+                feedback.pushWarning(f"Aucune géométrie cadastre pour {parcelle_id}")
+                csv_rows.append({
+                    'parcelle_id': parcelle_id,
+                    'raison': 'Parents non trouvés sur le cadastre actuel',
+                    'mutations': mutations_detail
+                })
+                non_geoloc_count += 1
+                feedback.setProgress(int((current + 1) * total))
+                continue
+
+            combined_geom = QgsGeometry.unaryUnion(geoms)
+            feat = QgsFeature()
+            feat.setGeometry(combined_geom)
+            feat.setAttributes(attributes)
+            sink.addFeature(feat)
+            geoloc_count += 1
+
+            feedback.setProgress(int((current + 1) * total))
+
+        # Écriture du CSV des parcelles non géolocalisées
+        if csv_path:
+            with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=['parcelle_id', 'raison', 'mutations'])
+                writer.writeheader()
+                writer.writerows(csv_rows)
+            feedback.pushInfo(f"CSV écrit : {csv_path} ({len(csv_rows)} lignes)")
+
+        feedback.pushInfo("")
+        feedback.pushInfo("═══ RÉSULTAT ═══")
+        feedback.pushInfo(f"✅ Parcelles géolocalisées : {geoloc_count}")
+        feedback.pushInfo(f"❌ Parcelles non géolocalisées : {non_geoloc_count}")
+        feedback.pushInfo("🔗 https://www.historiqueparcelle.fr")
+
+        return {self.OUTPUT: dest_id}
 
     def name(self):
-        """
-        Returns the algorithm name, used for identifying the algorithm. This
-        string should be fixed for the algorithm, and must not be localised.
-        The name should be unique within each provider. Names should contain
-        lowercase alphanumeric characters only and no spaces or other
-        formatting characters.
-        """
         return 'Retrouver et géolocaliser les parcelles disparues'
 
     def displayName(self):
-        """
-        Returns the translated algorithm name, which should be used for any
-        user-visible display of the algorithm name.
-        """
         return self.tr(self.name())
 
     def group(self):
-        """
-        Returns the name of the group this algorithm belongs to. This string
-        should be localised.
-        """
         return self.tr(self.groupId())
 
     def groupId(self):
-        """
-        Returns the unique ID of the group this algorithm belongs to. This
-        string should be fixed for the algorithm, and must not be localised.
-        The group id should be unique within each provider. Group id should
-        contain lowercase alphanumeric characters only and no spaces or other
-        formatting characters.
-        """
-        return None #'historiqueparcelle'
+        return None
+
+    def shortHelpString(self):
+        return (
+            "Géolocalise les parcelles disparues grâce à l'API historiqueparcelle.fr (V3).\n\n"
+            "• Chargez une couche contenant des identifiants parcelles (14 caractères)\n"
+            "• Limite : 500 lignes par recherche\n"
+            "• Les parcelles géolocalisées sortent dans la couche de résultats\n"
+            "• Les parcelles non retrouvées sont exportées en CSV avec le détail des mutations\n\n"
+            "🔗 Plus d'infos : https://www.historiqueparcelle.fr"
+        )
 
     def tr(self, string):
         return QCoreApplication.translate('Processing', string)

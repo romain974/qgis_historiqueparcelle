@@ -5,12 +5,12 @@
 [general]
 name=Historique Parcelle
 qgisMinimumVersion=3.0
-description=Historique des parcelles (cadastre français)
-version=0.1
+description=Géolocaliser les parcelles disparues du cadastre français via l'API V3 historiqueparcelle.fr
+version=2.0
 author=HistoriqueParcelle.fr
 email=contact@historiqueparcelle.fr
 
-about=Rechercher et visualiser l'historique des parcelles directement dans QGIS. Retrouver la localisation d'anciennes parcelles. Le plugin utilise l'API HistoriqueParcelle.fr pour interroger l'historique des parcelles.
+about=Retrouver et géolocaliser l'historique des parcelles disparues directement dans QGIS. Utilise l'API V3 de historiqueparcelle.fr avec décodage PBF. Limite de 500 parcelles par recherche. Les parcelles non retrouvées sont exportées en CSV avec le détail des mutations. https://www.historiqueparcelle.fr
 
 tracker=https://github.com/romain974/qgis_historiqueparcelle
 repository=https://github.com/romain974/qgis_historiqueparcelle
