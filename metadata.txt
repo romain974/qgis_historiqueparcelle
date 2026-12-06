@@ -6,7 +6,7 @@
 name=Historique Parcelle
 qgisMinimumVersion=3.0
 description=Geolocate disappeared parcels from the French cadastre using historiqueparcelle.fr API V3
-version=2.0
+version=2.1
 author=HistoriqueParcelle.fr
 email=contact@historiqueparcelle.fr
 
